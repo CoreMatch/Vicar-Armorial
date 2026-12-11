@@ -144,9 +144,9 @@ func (c *community) CanDeliver(service, destination string) bool {
 	return service == "chat:"+destination && c.routes[destination] != ""
 }
 
-func (c *community) Admit(event bridge.Event, destination, text string) bool {
+func parseCommand(text string, mentioned bool) (string, string) {
 	var command, args string
-	if event.Mentioned && codePattern.MatchString(text) {
+	if mentioned && codePattern.MatchString(text) {
 		command, args = "confirm", text
 	} else if match := commandPattern.FindStringSubmatch(text); match != nil {
 		command, args = aliases[match[1]], strings.TrimSpace(match[2])
@@ -154,6 +154,17 @@ func (c *community) Admit(event bridge.Event, destination, text string) bool {
 			command = "help"
 		}
 	}
+	return command, args
+}
+
+// IsCommand reports whether the community command parser recognizes the text.
+func IsCommand(text string, mentioned bool) bool {
+	command, _ := parseCommand(text, mentioned)
+	return command != ""
+}
+
+func (c *community) Admit(event bridge.Event, destination, text string) bool {
+	command, args := parseCommand(text, event.Mentioned)
 	if command == "" {
 		return false
 	}
