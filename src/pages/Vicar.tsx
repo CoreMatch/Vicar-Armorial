@@ -14,12 +14,18 @@ const errors: Record<string, string> = {
   botbridge_capacity_reached: 'busy',
 };
 
+interface BindingCode {
+  username: string;
+  confirmation: string;
+  expires_at: string;
+}
+
 function TicketForm({ hash, ticket, binding }: { hash: string; ticket: string; binding: boolean }) {
-  const { t } = useTranslation(namespace);
+  const { t, i18n } = useTranslation(namespace);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorKey, setErrorKey] = useState('');
-  const [confirmation, setConfirmation] = useState<{ username: string; confirmation: string }>();
+  const [confirmation, setConfirmation] = useState<BindingCode>();
   const [sent, setSent] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -29,11 +35,11 @@ function TicketForm({ hash, ticket, binding }: { hash: string; ticket: string; b
     setErrorKey('');
     try {
       if (binding) {
-        const result = await request<{ username: string; confirmation: string }>('/vicar/v1/bindings/claim', {
+        const result = await request<BindingCode>('/vicar/v1/bindings/claim', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           redirect: 'error',
-          body: JSON.stringify({ ticket }),
+          body: JSON.stringify({ ticket, short_code: true }),
         });
         if (result.success && result.data) setConfirmation(result.data);
         else setErrorKey(errors[result.code ?? ''] ?? 'unavailable');
@@ -62,7 +68,19 @@ function TicketForm({ hash, ticket, binding }: { hash: string; ticket: string; b
         {confirmation ? (
           <>
             <Alert severity="info">{t('confirmInGroup', { username: confirmation.username })}</Alert>
-            <Typography component="code" sx={{ overflowWrap: 'anywhere' }}>/vicar 确认 {confirmation.confirmation}</Typography>
+            <Typography component="code" variant="h5" sx={{ fontFamily: 'monospace', letterSpacing: '0.15em' }}>
+              {confirmation.confirmation}
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              {t('expiresAt', {
+                time: new Date(confirmation.expires_at).toLocaleTimeString(i18n.resolvedLanguage, {
+                  hour: '2-digit', minute: '2-digit', second: '2-digit',
+                }),
+              })}
+            </Typography>
+            <Typography variant="body2">
+              {t('commandAlternative')} <code>/vicar 确认 {confirmation.confirmation}</code>
+            </Typography>
           </>
         ) : sent ? (
           <Alert severity="success">{t('queued')}</Alert>
@@ -92,6 +110,7 @@ export default function Vicar() {
   const instructions = [
     ['/vicar 帮助', 'help'],
     ['/vicar 绑定', 'bind'],
+    ['/vicar 确认 <8位口令>', 'confirm'],
     ['/vicar 解绑', 'unbind'],
     ['/vicar 皮肤', 'skin'],
     ['/vicar 喊话 <内容>', 'shout'],
