@@ -1,0 +1,16 @@
+{
+  "port": 8362,
+  "database": "ha.sqlite",
+  "destination": "community",
+  "locale": "zh-CN",
+  "commandTokenEnv": "HA_COMMAND_TOKEN",
+  "producerTokenEnv": "HA_PRODUCER_TOKEN",
+  "bridgeURL": "http://127.0.0.1:8360",
+  "targets": {
+    "armorial": "http://127.0.0.1:2778",
+    "profile": "http://127.0.0.1:2770",
+    "join": "http://127.0.0.1:2777",
+    "skins": "http://127.0.0.1:2701",
+    "compat": "http://127.0.0.1:2702"
+  }
+}

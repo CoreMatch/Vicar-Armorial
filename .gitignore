@@ -1,0 +1,8 @@
+/vicar-ha
+/vicar-sdk.tar.gz
+/config/*.local.json
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+*.sqlite.go.lock
