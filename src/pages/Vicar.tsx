@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Alert, Box, Button, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Dialog, DialogActions, DialogTitle, Paper, Stack, TextField, Typography } from '@mui/material';
 import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getAuthToken } from '../../../../../utils/cookie';
@@ -103,16 +103,58 @@ function TicketForm({ hash, ticket, binding }: { hash: string; ticket: string; b
   );
 }
 
+function UnlinkAccount() {
+  const { t } = useTranslation(namespace);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<'unlinked' | 'notLinked' | 'unavailable'>();
+
+  async function unlink() {
+    if (busy) return;
+    setBusy(true);
+    setResult(undefined);
+    try {
+      const response = await request<{ unlinked: boolean }>('/vicar/v1/bindings/me', { method: 'DELETE', redirect: 'error' });
+      setResult(response.success && response.data
+        ? (response.data.unlinked ? 'unlinked' : 'notLinked')
+        : 'unavailable');
+    } finally {
+      setBusy(false);
+      setConfirming(false);
+    }
+  }
+
+  return (
+    <Paper component="section" variant="outlined" sx={{ p: { xs: 2.5, sm: 3 } }}>
+      <Stack spacing={2} alignItems="start">
+        <Typography component="h2" variant="h6">{t('qqAccount')}</Typography>
+        {result && <Alert severity={result === 'unavailable' ? 'error' : 'info'}>{t(result)}</Alert>}
+        <Button color="error" variant="outlined" onClick={() => setConfirming(true)}>{t('unbind')}</Button>
+      </Stack>
+      <Dialog open={confirming} onClose={() => { if (!busy) setConfirming(false); }} aria-labelledby="vicar-unlink-title">
+        <DialogTitle id="vicar-unlink-title">{t('confirmUnbind')}</DialogTitle>
+        <DialogActions>
+          <Button autoFocus disabled={busy} onClick={() => setConfirming(false)}>{t('cancel')}</Button>
+          <Button color="error" disabled={busy} onClick={unlink}>{t('unbind')}</Button>
+        </DialogActions>
+      </Dialog>
+    </Paper>
+  );
+}
+
 export default function Vicar() {
   const { t } = useTranslation(namespace);
   const { hash } = useLocation();
   const link = /^#(whisper\.)?([A-Za-z0-9_-]{32})$/.exec(hash);
-  const instructions = ['help', 'bind', 'confirm', 'unbind', 'skin', 'shout', 'whisper', 'toGroup'];
+  const instructions = ['help', 'bind', 'confirm', 'skin', 'shout', 'whisper', 'toGroup'];
 
   return (
     <Stack spacing={2.5} sx={{ maxWidth: 680, mx: 'auto' }}>
       <Typography component="h1" variant="h4" sx={{ fontWeight: 700 }}>{t('title')}</Typography>
       {link && <TicketForm key={hash} hash={hash} ticket={link[2]} binding={!link[1]} />}
+      {!link && (getAuthToken() ? <UnlinkAccount /> : (
+        <Button component={Link} to="/login" sx={{ alignSelf: 'start' }}>{t('signIn')}</Button>
+      ))}
       <Paper component="section" variant="outlined" sx={{ p: { xs: 2.5, sm: 3 } }}>
         <Typography variant="body2" color="text.secondary">{t('relayAvailability')}</Typography>
         <Box component="dl" sx={{ m: 0, mt: 2 }}>
