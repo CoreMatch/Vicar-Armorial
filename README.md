@@ -11,6 +11,8 @@ Package the Armorial WebUI extension from the repository root.
 
 ```sh
 tar -czf vicar-sdk.tar.gz manifest.json src
+# Set ARMORIAL_SDK_TOKEN to a service token with ops.sdk.write first.
+go run ./cmd/vicar-sdk-upload <armorial-core-url> vicar-sdk.tar.gz
 ```
 
 [Deployment and usage](https://wiki.mcnb.dev/deploy/vicar) · [Vicar API](https://github.com/CoreMatch/MC-Contract/blob/main/docs/api/openapi/vicar-v1.yaml)
