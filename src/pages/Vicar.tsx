@@ -110,7 +110,6 @@ export default function Vicar() {
   const instructions = [
     ['/vicar 帮助', 'help'],
     ['/vicar 绑定', 'bind'],
-    ['/vicar 同步', 'sync'],
     ['/vicar 确认 <8位口令>', 'confirm'],
     ['/vicar 解绑', 'unbind'],
     ['/vicar 皮肤', 'skin'],
