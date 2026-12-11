@@ -252,7 +252,7 @@ func (c *community) sendPreview(event bridge.Event, locale, profile string) erro
 	}
 	link := c.accounts.config.PanelURL + "/v1/skin-previews/" + id + ".gif"
 	caption := with(locale, "previewLink", "link", link)
-	if sender, ok := c.adapter.(gifSender); ok && sender.SendGIF(c.ctx, event.Group, gif, event.ID, caption).Status == "delivered" {
+	if sender, ok := c.adapter.(bridge.GIFSender); ok && sender.SendGIF(c.ctx, event.Group, gif, event.ID, caption).Status == "delivered" {
 		return nil
 	}
 	c.adapter.Send(c.ctx, event.Group, caption, event.ID)

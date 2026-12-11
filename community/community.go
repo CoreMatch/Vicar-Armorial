@@ -29,24 +29,6 @@ var aliases = map[string]string{
 	"unlink": "unlink", "skin": "skin", "shout": "shout", "whisper": "whisper",
 }
 
-type Button struct {
-	ID, Label, Command, URL, Hint string
-	Enter                         bool
-}
-
-type Panel struct {
-	Markdown string
-	Rows     [][]Button
-}
-
-type panelSender interface {
-	SendPanel(context.Context, string, Panel, string) bridge.Delivery
-}
-
-type gifSender interface {
-	SendGIF(context.Context, string, []byte, string, string) bridge.Delivery
-}
-
 type community struct {
 	db         *sql.DB
 	adapter    bridge.Adapter
@@ -303,7 +285,7 @@ var markdownEscape = strings.NewReplacer(
 )
 
 func (c *community) sendMenu(event bridge.Event, destination, locale string, bound bool) error {
-	var buttons []Button
+	var buttons []bridge.Button
 	var usages, hints []string
 	add := func(id, label, chinese, argument string, enter bool) {
 		command := chinese
@@ -318,7 +300,7 @@ func (c *community) sendMenu(event bridge.Event, destination, locale string, bou
 		if argument != "" {
 			command += " "
 		}
-		buttons = append(buttons, Button{ID: id, Label: localized(locale, label), Command: command, Enter: enter, Hint: hint})
+		buttons = append(buttons, bridge.Button{ID: id, Label: localized(locale, label), Command: command, Enter: enter, Hint: hint})
 		usages = append(usages, localized(locale, label)+"　"+usage)
 	}
 	chat := c.routes[destination] != ""
@@ -341,7 +323,7 @@ func (c *community) sendMenu(event bridge.Event, destination, locale string, bou
 			add("whisper", "whisperLabel", "私聊", "playerArgument", false)
 		}
 		panelURL := c.accounts.config.PanelURL
-		buttons = append(buttons, Button{ID: "armorial", Label: localized(locale, "webPanel"), URL: panelURL, Hint: panelURL})
+		buttons = append(buttons, bridge.Button{ID: "armorial", Label: localized(locale, "webPanel"), URL: panelURL, Hint: panelURL})
 		usages = append(usages, localized(locale, "webPanel")+"　"+panelURL)
 		if !bound {
 			key := "boundSkinHint"
@@ -356,8 +338,8 @@ func (c *community) sendMenu(event bridge.Event, destination, locale string, bou
 	}
 	statuses := c.statuses(c.ctx, event, destination, locale)
 	title := localized(locale, "panelTitle")
-	if sender, ok := c.adapter.(panelSender); ok && len(buttons) != 0 {
-		var panel Panel
+	if sender, ok := c.adapter.(bridge.PanelSender); ok && len(buttons) != 0 {
+		var panel bridge.Panel
 		for i := 0; i < len(buttons); i += 3 {
 			panel.Rows = append(panel.Rows, buttons[i:min(i+3, len(buttons))])
 		}
