@@ -79,7 +79,7 @@ function TicketForm({ hash, ticket, binding }: { hash: string; ticket: string; b
               })}
             </Typography>
             <Typography variant="body2">
-              {t('commandAlternative')} <code>/vicar 确认 {confirmation.confirmation}</code>
+              {t('commandAlternative')} <code>{t('commands.confirm')} {confirmation.confirmation}</code>
             </Typography>
           </>
         ) : sent ? (
@@ -107,16 +107,7 @@ export default function Vicar() {
   const { t } = useTranslation(namespace);
   const { hash } = useLocation();
   const link = /^#(whisper\.)?([A-Za-z0-9_-]{32})$/.exec(hash);
-  const instructions = [
-    ['/vicar 帮助', 'help'],
-    ['/vicar 绑定', 'bind'],
-    ['/vicar 确认 <8位口令>', 'confirm'],
-    ['/vicar 解绑', 'unbind'],
-    ['/vicar 皮肤', 'skin'],
-    ['/vicar 喊话 <内容>', 'shout'],
-    ['/vicar 私聊 <玩家名>', 'whisper'],
-    ['/vicar qq <内容>', 'toGroup'],
-  ];
+  const instructions = ['help', 'bind', 'confirm', 'unbind', 'skin', 'shout', 'whisper', 'toGroup'];
 
   return (
     <Stack spacing={2.5} sx={{ maxWidth: 680, mx: 'auto' }}>
@@ -125,9 +116,9 @@ export default function Vicar() {
       <Paper component="section" variant="outlined" sx={{ p: { xs: 2.5, sm: 3 } }}>
         <Typography variant="body2" color="text.secondary">{t('relayAvailability')}</Typography>
         <Box component="dl" sx={{ m: 0, mt: 2 }}>
-          {instructions.map(([command, key]) => (
+          {instructions.map(key => (
             <Box key={key} sx={{ py: 1.25, borderBottom: '1px solid', borderColor: 'divider', '&:last-child': { borderBottom: 0 } }}>
-              <Typography component="dt" sx={{ fontFamily: 'monospace', fontWeight: 700 }}>{command}</Typography>
+              <Typography component="dt" sx={{ fontFamily: 'monospace', fontWeight: 700 }}>{t(`commands.${key}Usage`)}</Typography>
               <Typography component="dd" variant="body2" color="text.secondary" sx={{ m: 0, mt: 0.25 }}>
                 {t(key)}
               </Typography>

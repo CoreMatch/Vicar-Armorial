@@ -12,8 +12,8 @@
   "whisperInput": "Whisper (200 characters max)",
   "whisperPrivacy": "Only the target player receives the message.",
   "queued": "Your whisper is queued for delivery.",
-  "expiredBinding": "Run /vicar 绑定 in QQ to get a new link.",
-  "expiredWhisper": "Run /vicar 私聊 followed by the player name in QQ to get a new link.",
+  "expiredBinding": "Run /vicar bind in QQ to get a new link.",
+  "expiredWhisper": "Run /vicar whisper followed by the player name in QQ to get a new link.",
   "playerOffline": "The target player is offline.",
   "wrongAccount": "Sign in to the Armorial account currently linked to your QQ.",
   "busy": "The delivery queue is full. Try again in a moment.",
@@ -26,5 +26,16 @@
   "skin": "Show a rotating skin GIF of your current default Armorial character in QQ.",
   "shout": "Send a public message from QQ to Minecraft.",
   "whisper": "Get a link in QQ and enter the private message on the web page.",
-  "toGroup": "Send a public message from Minecraft to the linked QQ group."
+  "toGroup": "Send a public message from Minecraft to the linked QQ group.",
+  "commands": {
+    "confirm": "/vicar confirm",
+    "helpUsage": "/vicar help",
+    "bindUsage": "/vicar bind",
+    "confirmUsage": "/vicar confirm <8-digit code>",
+    "unbindUsage": "/vicar unlink",
+    "skinUsage": "/vicar skin",
+    "shoutUsage": "/vicar shout <message>",
+    "whisperUsage": "/vicar whisper <player name>",
+    "toGroupUsage": "/vicar qq <message>"
+  }
 }
