@@ -154,3 +154,35 @@ func TestRenderKeepsRotatingLegacySkins(t *testing.T) {
 		t.Fatalf("unexpected GIF size or animation settings: %d frames, %+v", len(decoded.Image), decoded.Config)
 	}
 }
+
+func TestCapeWithNonstandardDimensions(t *testing.T) {
+	var skin, cape bytes.Buffer
+	if err := png.Encode(&skin, image.NewNRGBA(image.Rect(0, 0, 64, 64))); err != nil {
+		t.Fatal(err)
+	}
+	cloak := image.NewNRGBA(image.Rect(0, 0, 33, 41))
+	for y := range 41 {
+		for x := range 33 {
+			cloak.SetNRGBA(x, y, color.NRGBA{R: 255, A: 255})
+		}
+	}
+	if err := png.Encode(&cape, cloak); err != nil {
+		t.Fatal(err)
+	}
+	gifBytes, err := render(context.Background(), skin.Bytes(), "auto", cape.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := gif.DecodeAll(bytes.NewReader(gifBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := rendered.Image[len(rendered.Image)/2]
+	for _, palette := range back.Palette {
+		r, g, b, _ := palette.RGBA()
+		if r > 45000 && g == 0 && b == 0 {
+			return
+		}
+	}
+	t.Fatal("cape texture was missing from the back view")
+}
