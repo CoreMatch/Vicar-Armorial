@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "name": "vicar",
+  "version": "1.0.0",
+  "routes": [
+    {
+      "path": "/vicar",
+      "module": "src/pages/Vicar",
+      "title": "Vicar"
+    },
+    {
+      "path": "/botbridge",
+      "module": "src/pages/LegacyVicarRedirect",
+      "title": "Vicar"
+    }
+  ],
+  "menu": [
+    {
+      "label": "Vicar",
+      "path": "/vicar"
+    }
+  ],
+  "dashboard": [
+    {
+      "label": "Vicar",
+      "path": "/vicar"
+    }
+  ],
+  "dependencies": {},
+  "run_scripts": false
+}
