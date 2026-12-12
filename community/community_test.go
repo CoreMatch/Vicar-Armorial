@@ -18,9 +18,12 @@ import (
 	"github.com/CoreMatch/Vicar/bridgeapi"
 )
 
-type testAdapter struct{ sent chan string }
+type testAdapter struct {
+	sent     chan string
+	platform string
+}
 
-func (testAdapter) Name() string                                  { return "qq" }
+func (a testAdapter) Name() string                                { return a.platform }
 func (testAdapter) Instance() string                              { return "app" }
 func (testAdapter) Ready() bool                                   { return true }
 func (testAdapter) Run(context.Context, func(bridge.Event)) error { return nil }
@@ -30,6 +33,16 @@ func (a testAdapter) Send(_ context.Context, _, text, _ string) bridge.Delivery 
 }
 
 func TestExistingBindingAndNewBindingWorkflow(t *testing.T) {
+	for _, platform := range []string{"qq", "telegram", "discord"} {
+		t.Run(platform, func(t *testing.T) { testBinding(t, platform) })
+	}
+}
+func testBinding(t *testing.T, platform string) {
+	prefix, api := "#", "https://armorial.example/vicar"
+	if platform != "qq" {
+		prefix += platform + "."
+		api += "/" + platform
+	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/user":
@@ -54,7 +67,7 @@ func TestExistingBindingAndNewBindingWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := bridgeapi.Mux(func() bool { return true })
-	adapter := testAdapter{sent: make(chan string, 10)}
+	adapter := testAdapter{platform: platform, sent: make(chan string, 10)}
 	deps := bridge.Dependencies{Mux: mux, DB: db, Adapter: adapter, Groups: map[string]bridge.Group{"community": {Locale: "en"}}}
 	c, err := open(deps, &AccountsConfig{PanelURL: "https://armorial.example/vicar", ArmorialURL: upstream.URL, YggdrasilURL: upstream.URL}, map[string]string{"community": "chat"})
 	if err != nil {
@@ -80,7 +93,10 @@ func TestExistingBindingAndNewBindingWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, ticket, _ := strings.Cut(link, "#")
+	_, ticket, found := strings.Cut(link, "https://armorial.example/vicar"+prefix)
+	if _, base := c.panelLinks(); base != api || !found {
+		t.Fatal(link, base)
+	}
 	result := call("POST", "/v1/bindings/claim", "user", `{"ticket":"`+ticket+`","short_code":true}`, 200)
 	var claim struct{ Data struct{ Confirmation string } }
 	if err := json.Unmarshal(result.Body.Bytes(), &claim); err != nil {
@@ -106,7 +122,7 @@ func TestExistingBindingAndNewBindingWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, ticket, _ = strings.Cut(link, "#whisper.")
+	_, ticket, _ = strings.Cut(link, prefix+"whisper.")
 	call("POST", "/v1/chat/whispers", "user", `{"ticket":"`+ticket+`","text":"hello"}`, 202)
 	batch := call("POST", "/v1/chat/community/deliveries", "chat", `{"players":["Steve"]}`, 200)
 	var pollResponse struct {
