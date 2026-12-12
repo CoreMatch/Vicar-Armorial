@@ -175,7 +175,7 @@ export default function Vicar() {
       )}
       {link && <TicketForm key={hash} hash={hash} ticket={link[2]} binding={!link[1]} />}
       {!link && (getAuthToken() ? <UnlinkAccount key={platform} /> : (
-        <Button component={Link} to="/login" sx={{ alignSelf: 'start' }}>{t('signIn')}</Button>
+        <Button component={Link} to={{ pathname: '/login', hash: platform === 'qq' ? '' : `#${platform}.` }} sx={{ alignSelf: 'start' }}>{t('signIn')}</Button>
       ))}
       <Paper component="section" variant="outlined" sx={{ p: { xs: 2.5, sm: 3 } }}>
         <Typography variant="body2" color="text.secondary">{t('relayAvailability')}</Typography>
