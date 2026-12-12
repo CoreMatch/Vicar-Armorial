@@ -20,8 +20,22 @@ interface BindingCode {
   expires_at: string;
 }
 
-function TicketForm({ hash, ticket, binding }: { hash: string; ticket: string; binding: boolean }) {
+const platforms = { qq: 'QQ', telegram: 'Telegram', discord: 'Discord' } as const;
+
+function usePlatform() {
+  const { hash } = useLocation();
+  const key = hash.startsWith('#telegram.') ? 'telegram' : hash.startsWith('#discord.') ? 'discord' : 'qq';
   const { t, i18n } = useTranslation(namespace);
+  return {
+    key,
+    api: key === 'qq' ? '/vicar/v1' : `/vicar/${key}/v1`,
+    i18n,
+    t: (name: string, values = {}) => t(name, { platform: platforms[key], command: key, ...values }),
+  };
+}
+
+function TicketForm({ hash, ticket, binding }: { hash: string; ticket: string; binding: boolean }) {
+  const { t, i18n, api } = usePlatform();
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorKey, setErrorKey] = useState('');
@@ -35,7 +49,7 @@ function TicketForm({ hash, ticket, binding }: { hash: string; ticket: string; b
     setErrorKey('');
     try {
       if (binding) {
-        const result = await request<BindingCode>('/vicar/v1/bindings/claim', {
+        const result = await request<BindingCode>(api + '/bindings/claim', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           redirect: 'error',
@@ -44,7 +58,7 @@ function TicketForm({ hash, ticket, binding }: { hash: string; ticket: string; b
         if (result.success && result.data) setConfirmation(result.data);
         else setErrorKey(errors[result.code ?? ''] ?? 'unavailable');
       } else {
-        const result = await request<{ status: 'queued' }>('/vicar/v1/chat/whispers', {
+        const result = await request<{ status: 'queued' }>(api + '/chat/whispers', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           redirect: 'error',
@@ -104,7 +118,7 @@ function TicketForm({ hash, ticket, binding }: { hash: string; ticket: string; b
 }
 
 function UnlinkAccount() {
-  const { t } = useTranslation(namespace);
+  const { t, api } = usePlatform();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<'unlinked' | 'notLinked' | 'unavailable'>();
@@ -114,7 +128,7 @@ function UnlinkAccount() {
     setBusy(true);
     setResult(undefined);
     try {
-      const response = await request<{ unlinked: boolean }>('/vicar/v1/bindings/me', { method: 'DELETE', redirect: 'error' });
+      const response = await request<{ unlinked: boolean }>(api + '/bindings/me', { method: 'DELETE', redirect: 'error' });
       setResult(response.success && response.data
         ? (response.data.unlinked ? 'unlinked' : 'notLinked')
         : 'unavailable');
@@ -143,16 +157,24 @@ function UnlinkAccount() {
 }
 
 export default function Vicar() {
-  const { t } = useTranslation(namespace);
+  const { t, key: platform } = usePlatform();
   const { hash } = useLocation();
-  const link = /^#(whisper\.)?([A-Za-z0-9_-]{32})$/.exec(hash);
+  const link = /^#(?:(?:telegram|discord)\.)?(whisper\.)?([A-Za-z0-9_-]{32})$/.exec(hash);
   const instructions = ['help', 'bind', 'confirm', 'skin', 'shout', 'whisper', 'toGroup'];
 
   return (
     <Stack spacing={2.5} sx={{ maxWidth: 680, mx: 'auto' }}>
       <Typography component="h1" variant="h4" sx={{ fontWeight: 700 }}>{t('title')}</Typography>
+      {!link && (
+        <Stack direction="row" spacing={1}>
+          {Object.entries(platforms).map(([key, label]) => (
+            <Button key={key} component={Link} to={{ hash: key === 'qq' ? '' : `#${key}.` }}
+              variant={platform === key ? 'contained' : 'outlined'}>{label}</Button>
+          ))}
+        </Stack>
+      )}
       {link && <TicketForm key={hash} hash={hash} ticket={link[2]} binding={!link[1]} />}
-      {!link && (getAuthToken() ? <UnlinkAccount /> : (
+      {!link && (getAuthToken() ? <UnlinkAccount key={platform} /> : (
         <Button component={Link} to="/login" sx={{ alignSelf: 'start' }}>{t('signIn')}</Button>
       ))}
       <Paper component="section" variant="outlined" sx={{ p: { xs: 2.5, sm: 3 } }}>
