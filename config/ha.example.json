@@ -1,11 +1,11 @@
 {
-  "port": 8362,
+  "port": 2804,
   "database": "ha.sqlite",
   "destination": "community",
   "locale": "zh-CN",
   "commandTokenEnv": "HA_COMMAND_TOKEN",
   "producerTokenEnv": "HA_PRODUCER_TOKEN",
-  "bridgeURL": "http://127.0.0.1:8360",
+  "bridgeURL": "http://127.0.0.1:2802",
   "targets": {
     "armorial": "http://127.0.0.1:2778",
     "profile": "http://127.0.0.1:2770",
