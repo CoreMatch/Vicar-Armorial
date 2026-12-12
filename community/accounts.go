@@ -251,7 +251,8 @@ func (c *community) start(sender, destination, locale string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return with(locale, "bindingLink", "link", c.accounts.config.PanelURL+"#"+ticket), tx.Commit()
+	page, _ := c.panelLinks()
+	return with(locale, "bindingLink", "link", page+ticket), tx.Commit()
 }
 
 func (c *community) pending(db query, sender, destination string) (string, error) {

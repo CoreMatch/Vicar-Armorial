@@ -214,13 +214,32 @@ func key(parts ...string) string {
 	return bridgeapi.Fingerprint(strings.TrimSuffix(jsonBody.String(), "\n"))
 }
 
+func (c *community) platform() string {
+	switch c.adapter.Name() {
+	case "telegram":
+		return "Telegram"
+	case "discord":
+		return "Discord"
+	default:
+		return "QQ"
+	}
+}
+
+func (c *community) panelLinks() (page, api string) {
+	base := c.accounts.config.PanelURL
+	if platform := c.adapter.Name(); platform == "telegram" || platform == "discord" {
+		return base + "#" + platform + ".", base + "/" + platform
+	}
+	return base + "#", base
+}
+
 func (c *community) execute(event bridge.Event, destination, command, args, locale string) error {
 	bound, err := c.getBinding(c.db, event.Sender)
 	if err != nil {
 		return err
 	}
 	send := func(text string) {
-		c.adapter.Send(c.ctx, event.Group, text, event.ID)
+		c.adapter.Send(c.ctx, event.Group, strings.ReplaceAll(text, "QQ", c.platform()), event.ID)
 	}
 	switch command {
 	case "help":
@@ -333,7 +352,8 @@ func (c *community) sendMenu(event bridge.Event, destination, locale string, bou
 			add("shout", "shoutLabel", "喊话", "textArgument", false)
 			add("whisper", "whisperLabel", "私聊", "playerArgument", false)
 		}
-		panelURL := c.accounts.config.PanelURL
+		panelURL, _ := c.panelLinks()
+		panelURL = strings.TrimSuffix(panelURL, "#")
 		buttons = append(buttons, bridge.Button{ID: "armorial", Label: localized(locale, "webPanel"), URL: panelURL, Hint: panelURL})
 		usages = append(usages, localized(locale, "webPanel")+"　"+panelURL)
 		if !bound {
@@ -344,7 +364,7 @@ func (c *community) sendMenu(event bridge.Event, destination, locale string, bou
 			hints = append(hints, localized(locale, key))
 		}
 		if chat {
-			hints = append(hints, localized(locale, "chatHint"), localized(locale, "relayHint"))
+			hints = append(hints, localized(locale, "chatHint"), strings.ReplaceAll(localized(locale, "relayHint"), "/vicar qq", "/vicar "+c.adapter.Name()))
 		}
 	}
 	statuses := c.statuses(c.ctx, event, destination, locale)

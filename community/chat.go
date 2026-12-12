@@ -262,7 +262,8 @@ func (c *community) chatCommand(destination, sender string, bound binding, comma
 	if err != nil {
 		return "", err
 	}
-	return with(locale, "whisperLink", "link", c.accounts.config.PanelURL+"#whisper."+ticket), tx.Commit()
+	page, _ := c.panelLinks()
+	return with(locale, "whisperLink", "link", page+"whisper."+ticket), tx.Commit()
 }
 
 func (c *community) readWhisper(db query, id string) (whisperTicket, error) {
@@ -304,7 +305,7 @@ func (c *community) sendWhisper(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, sql.ErrNoRows):
 		bridgeapi.Failure(w, 404, "botbridge_whisper_expired", "Whisper link expired")
 	case errors.Is(err, errWhisperDenied):
-		bridgeapi.Failure(w, 403, "insufficient_auth_level", "Use the Armorial account bound to your QQ")
+		bridgeapi.Failure(w, 403, "insufficient_auth_level", "Use the Armorial account linked to the requesting account")
 	case errors.Is(err, errPlayerOffline):
 		bridgeapi.Failure(w, 409, "botbridge_player_offline", "Player is offline")
 	case errors.Is(err, errRelayOffline):
