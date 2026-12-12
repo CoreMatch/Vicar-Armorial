@@ -241,7 +241,7 @@ func (c *community) start(sender, destination, locale string) (string, error) {
 		return "", err
 	}
 	if bound.uid != 0 {
-		return localized(locale, "alreadyBound"), nil
+		return c.message(locale, "alreadyBound"), nil
 	}
 	if _, err := tx.Exec("DELETE FROM qq_binding_request WHERE instance=? AND sender=?", c.instance, sender); err != nil {
 		return "", err

@@ -214,6 +214,10 @@ func key(parts ...string) string {
 	return bridgeapi.Fingerprint(strings.TrimSuffix(jsonBody.String(), "\n"))
 }
 
+func (c *community) message(locale, key string) string {
+	return strings.ReplaceAll(localized(locale, key), "QQ", c.platform())
+}
+
 func (c *community) platform() string {
 	switch c.adapter.Name() {
 	case "telegram":
@@ -239,7 +243,7 @@ func (c *community) execute(event bridge.Event, destination, command, args, loca
 		return err
 	}
 	send := func(text string) {
-		c.adapter.Send(c.ctx, event.Group, strings.ReplaceAll(text, "QQ", c.platform()), event.ID)
+		c.adapter.Send(c.ctx, event.Group, text, event.ID)
 	}
 	switch command {
 	case "help":
@@ -282,12 +286,12 @@ func (c *community) execute(event bridge.Event, destination, command, args, loca
 		if bound.uid == 0 {
 			locale = c.Locale(c.ctx, event.Sender, locale)
 		}
-		send(localized(locale, message))
+		send(c.message(locale, message))
 	case command == "unlink" && args == "":
 		if _, err := c.remove(event.Sender, 0); err != nil {
 			return err
 		}
-		send(localized(locale, "unlinked"))
+		send(c.message(locale, "unlinked"))
 	case command == "skin" && args == "":
 		if bound.uid == 0 {
 			send(localized(locale, "bindFirst"))
