@@ -43,17 +43,18 @@ type portalTopic struct {
 }
 
 type portalRoute struct {
-	Topic           string `json:"topic,omitempty"`
-	TopicEpoch      string `json:"topicEpoch,omitempty"`
-	ForkTopic       string `json:"forkTopic,omitempty"`
-	ForkEpoch       string `json:"forkEpoch,omitempty"`
-	ForkAt          string `json:"forkAt,omitempty"`
-	HeadAtAdmission bool   `json:"headAtAdmission,omitempty"`
-	Hint            string `json:"hint,omitempty"`
-	Speaker         string `json:"speaker,omitempty"`
-	AccountLookup   string `json:"accountLookup,omitempty"`
-	ChangeName      bool   `json:"changeName,omitempty"`
-	RouteDebug      string `json:"routeDebug,omitempty"`
+	Topic           string            `json:"topic,omitempty"`
+	TopicEpoch      string            `json:"topicEpoch,omitempty"`
+	ForkTopic       string            `json:"forkTopic,omitempty"`
+	ForkEpoch       string            `json:"forkEpoch,omitempty"`
+	ForkAt          string            `json:"forkAt,omitempty"`
+	HeadAtAdmission bool              `json:"headAtAdmission,omitempty"`
+	Hint            string            `json:"hint,omitempty"`
+	Speaker         string            `json:"speaker,omitempty"`
+	AccountLookup   string            `json:"accountLookup,omitempty"`
+	ChangeName      bool              `json:"changeName,omitempty"`
+	RouteDebug      string            `json:"routeDebug,omitempty"`
+	Experiment      *portalExperiment `json:"experiment,omitempty"`
 }
 
 type portalTopics struct {

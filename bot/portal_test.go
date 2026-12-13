@@ -369,3 +369,42 @@ func TestPortalTopicExpiresAfterLastDeliveredReply(t *testing.T) {
 		t.Fatalf("expired quote resolved: %+v", route)
 	}
 }
+
+func TestPyBotExperimentRepliesPreserveUnicodeAndProgress(t *testing.T) {
+	long := strings.Repeat("中文🙂\n", 120_000) + "末"
+	var stream strings.Builder
+	frame := func(data string) { fmt.Fprintf(&stream, "data: %s\n\n", data) }
+	frame(`{"type":"data-pybot-experiment","data":{"enabled":true}}`)
+	frame(`{"type":"data-pybot-faq","data":{"fragment":0,"text":"FAQ answer"}}`)
+	frame(`{"type":"data-pybot-faq","data":{"complete":true}}`)
+	frame(`{"type":"data-pybot-round","data":{"round":1,"area":"meta","selected":0}}`)
+	for i, runes := 0, []rune(long); len(runes) > 0; i++ {
+		n := min(len(runes), 2048)
+		part := string(runes[:n])
+		frame(fmt.Sprintf(`{"type":"data-pybot-round","data":{"round":1,"area":"candidate","candidate":0,"fragment":%d,"text":%q}}`, i, part))
+		frame(fmt.Sprintf(`{"type":"data-pybot-round","data":{"round":1,"area":"reply","fragment":%d,"text":%q}}`, i, part))
+		runes = runes[n:]
+	}
+	frame(`{"type":"data-pybot-round","data":{"round":1,"area":"end"}}`)
+	for _, part := range portalReplySegments(long) {
+		frame(fmt.Sprintf(`{"type":"text-delta","delta":%q}`, part))
+	}
+	frame(`{"type":"finish","finishReason":"stop"}`)
+	frame("[DONE]")
+	var progressive []string
+	answer, err := portalAnswer(strings.NewReader(stream.String()), nil, portalProgress{locale: "en", emit: func(text string) error {
+		progressive = append(progressive, strings.Join(portalReplySegments(text), ""))
+		return nil
+	}})
+	if err != nil || answer.experiment == nil || answer.text != long {
+		t.Fatalf("long response: %d bytes, experiment %t, %v", len(answer.text), answer.experiment != nil, err)
+	}
+	if len(progressive) != 2 || progressive[0] != "FAQ\nFAQ answer" ||
+		progressive[1] != "PyBot · Thinking process · 1\n1 ✓\n"+long {
+		t.Fatalf("progress: received %d sections", len(progressive))
+	}
+	sections := answer.experiment.sections(answer.text, "en")
+	if len(sections) != 1 || strings.Join(portalReplySegments(sections[0]), "") != "PyBot · Answer\n"+long {
+		t.Fatalf("final: received %d sections", len(sections))
+	}
+}

@@ -147,11 +147,40 @@ func (p *portalChat) process(job portalJob) error {
 
 func (p *portalChat) deliverJob(job *portalJob, route *portalRoute, question string) error {
 	sequence := 1
+	var reference string
+	var deliveryStarted time.Time
 	markSending := func() error {
 		_, err := p.db.ExecContext(p.ctx, "UPDATE portal_queue_state SET delivery='sending' WHERE id=?", job.id)
 		return err
 	}
-	if job.answer == "" {
+	sendSection := func(section string) error {
+		if sequence == 1 {
+			if err := markSending(); err != nil {
+				return err
+			}
+			deliveryStarted = time.Now()
+		}
+		for _, text := range portalReplySegments(section) {
+			result, ref := p.reply(job.event, text, sequence)
+			for retries := 0; retries < 3 && result.Status == "retry" && p.ctx.Err() == nil; retries++ {
+				timer := time.NewTimer(max(time.Second, result.RetryAfter))
+				select {
+				case <-timer.C:
+					result, ref = p.reply(job.event, text, sequence)
+				case <-p.ctx.Done():
+					timer.Stop()
+					return p.ctx.Err()
+				}
+			}
+			if result.Status != "delivered" {
+				return fmt.Errorf("PyBot reply part %d: %s", sequence, result.Code)
+			}
+			sequence++
+			reference = ref
+		}
+		return nil
+	}
+	if job.answer == "" && route.Experiment == nil {
 		endpoint, locale := p.routes[job.destination], p.groups[job.destination].Locale
 		job.answer = portalUnavailable.text(locale)
 		if hint, ok := portalRouteHints[route.Hint]; ok {
@@ -196,13 +225,17 @@ func (p *portalChat) deliverJob(job *portalJob, route *portalRoute, question str
 					sequence++
 					return nil
 				}
-				answer, err := p.ask(endpoint, job.id, question, locale, route.Speaker, job.event.Sender, topic.Turns, summaries, onEscalation)
+				progress := func(section string) error {
+					deliveryErr = sendSection(section)
+					return deliveryErr
+				}
+				answer, err := p.ask(endpoint, job.id, question, locale, route.Speaker, job.event.Sender, topic.Turns, summaries, onEscalation, progress)
 				switch {
 				case deliveryErr != nil:
 					return deliveryErr
 				case err == nil:
-					job.answer, job.generated = answer.text, true
-					route.RouteDebug = answer.debug
+					job.answer, job.generated = answer.text, answer.text != ""
+					route.RouteDebug, route.Experiment = answer.debug, answer.experiment
 				case p.ctx.Err() != nil:
 					return p.ctx.Err()
 				default:
@@ -214,14 +247,27 @@ func (p *portalChat) deliverJob(job *portalJob, route *portalRoute, question str
 			return err
 		}
 	}
-	if sequence == 1 {
-		if err := markSending(); err != nil {
-			return err
+	if route.Experiment == nil {
+		if sequence == 1 {
+			if err := markSending(); err != nil {
+				return err
+			}
 		}
-	}
-	result, reference := p.reply(job.event, portalReplyText(job.answer, route.RouteDebug), sequence)
-	if result.Status != "delivered" {
-		return nil
+		result, ref := p.reply(job.event, portalReplyText(job.answer, route.RouteDebug), sequence)
+		if result.Status != "delivered" {
+			return nil
+		}
+		reference = ref
+	} else {
+		locale := p.groups[job.destination].Locale
+		for _, section := range route.Experiment.sections(job.answer, locale) {
+			if err := sendSection(section); err != nil {
+				return err
+			}
+		}
+		if !deliveryStarted.IsZero() && len(route.Experiment.Diagnostics) > 0 {
+			slog.Debug("Portal PyBot reply delivered", "parts", sequence-1, "elapsed_ms", time.Since(deliveryStarted).Milliseconds())
+		}
 	}
 	job.delivery, job.replyRef, job.delivered = "delivered", reference, time.Now().UnixNano()
 	// Record provider acceptance even when a graceful shutdown begins mid-send.
@@ -354,7 +400,7 @@ func portalReasoningEffort(question string) string {
 	return "low"
 }
 
-func (p *portalChat) ask(endpoint, id, question, locale, speaker, sender string, history []portalTurn, summaries portalContextSummaries, onEscalation func(string) error) (portalChatReply, error) {
+func (p *portalChat) ask(endpoint, id, question, locale, speaker, sender string, history []portalTurn, summaries portalContextSummaries, onEscalation, progress func(string) error) (portalChatReply, error) {
 	type part struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
@@ -394,14 +440,24 @@ func (p *portalChat) ask(endpoint, id, question, locale, speaker, sender string,
 	if err != nil {
 		return portalChatReply{}, err
 	}
-	req, err := http.NewRequestWithContext(p.ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	ctx, cancel := context.WithCancel(p.ctx)
+	defer cancel()
+	client := *p.client
+	deadline := client.Timeout
+	client.Timeout = 0
+	var timeout *time.Timer
+	if deadline > 0 {
+		timeout = time.AfterFunc(deadline, cancel)
+		defer timeout.Stop()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return portalChatReply{}, errors.New("could not create Portal Chat request")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Accept-Language", locale)
-	res, err := p.client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return portalChatReply{}, errors.New("Portal Chat connection failed")
 	}
@@ -409,7 +465,10 @@ func (p *portalChat) ask(endpoint, id, question, locale, speaker, sender string,
 	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
 		return portalChatReply{}, fmt.Errorf("unexpected Portal Chat response (HTTP %d)", res.StatusCode)
 	}
-	return portalAnswer(res.Body, onEscalation)
+	if timeout != nil && res.Header.Get("X-Portal-PyBot-Only") == "true" {
+		timeout.Stop()
+	}
+	return portalAnswer(res.Body, onEscalation, portalProgress{emit: progress, locale: locale})
 }
 
 // Keep room for the current question and obey Portal Chat's 20-message window.
@@ -440,14 +499,23 @@ func portalTokenEstimate(text string) int {
 }
 
 type portalChatReply struct {
-	text  string
-	debug string
+	text       string
+	debug      string
+	experiment *portalExperiment
 }
 
-func portalAnswer(body io.Reader, onEscalation func(string) error) (portalChatReply, error) {
-	reply, err := portalStreamText(body, 16<<10, onEscalation)
+type portalProgress struct {
+	emit   func(string) error
+	locale string
+}
+
+func portalAnswer(body io.Reader, onEscalation func(string) error, progress ...portalProgress) (portalChatReply, error) {
+	reply, err := portalStreamText(body, 16<<10, onEscalation, progress...)
 	if err != nil {
 		return portalChatReply{}, err
+	}
+	if reply.experiment != nil {
+		return reply, nil
 	}
 	reply.text = bridge.PlainText(limitPortalReply(cleanPortalReply(reply.text)))
 	if reply.text == "" {
@@ -489,18 +557,38 @@ func portalReplyText(answer, debug string) string {
 	return limitPortalReply(debug + "\n\n" + answer)
 }
 
-func portalStreamText(body io.Reader, maxBytes int, onEscalation func(string) error) (portalChatReply, error) {
-	scanner := bufio.NewScanner(io.LimitReader(body, 1<<20))
+func portalStreamText(body io.Reader, maxBytes int, onEscalation func(string) error, progress ...portalProgress) (portalChatReply, error) {
+	var delivery portalProgress
+	if len(progress) > 0 {
+		delivery = progress[0]
+	}
+	scanner := bufio.NewScanner(body)
 	var answer strings.Builder
+	var scanned int
+	var experiment *portalExperiment
+	partial := func(code string) (portalChatReply, error) {
+		if experiment == nil {
+			return portalChatReply{}, errors.New("incomplete Portal Chat stream")
+		}
+		experiment.Status = append(experiment.Status, `{"code":"`+code+`"}`)
+		return portalChatReply{text: answer.String(), experiment: experiment}, nil
+	}
 	var debug, legacyPrefix string
 	finished := false
 	for scanner.Scan() {
+		scanned += len(scanner.Bytes()) + 1
+		if experiment == nil && scanned > 1<<20 {
+			return portalChatReply{}, errors.New("Portal Chat response is too large")
+		}
 		line, ok := strings.CutPrefix(scanner.Text(), "data:")
 		if !ok {
 			continue
 		}
 		line = strings.TrimSpace(line)
 		if line == "[DONE]" {
+			if finished && experiment != nil {
+				return portalChatReply{text: answer.String(), experiment: experiment}, nil
+			}
 			if finished && answer.Len() > 0 {
 				text := answer.String()
 				if remainder, ok := strings.CutPrefix(text, legacyPrefix); ok && legacyPrefix != "" {
@@ -529,7 +617,20 @@ func portalStreamText(body io.Reader, maxBytes int, onEscalation func(string) er
 			break
 		}
 		switch chunk.Type {
+		case "data-pybot-experiment":
+			if experiment == nil {
+				experiment = &portalExperiment{}
+			}
+		case "data-pybot-faq", "data-pybot-round", "data-pybot-debug", "data-pybot-status":
+			if experiment != nil {
+				if err := experiment.append(chunk.Type, chunk.Data, delivery.emit, delivery.locale); err != nil {
+					return partial("invalid-event")
+				}
+			}
 		case "data-pybot-escalation":
+			if experiment != nil {
+				continue
+			}
 			if onEscalation != nil {
 				var reasoning string
 				if err := json.Unmarshal(chunk.Data, &reasoning); err != nil {
@@ -546,18 +647,21 @@ func portalStreamText(body io.Reader, maxBytes int, onEscalation func(string) er
 				debug, legacyPrefix = metadata.RouteDebug, metadata.RouteDebugPrefix
 			}
 		case "text-delta":
-			if answer.Len()+len(chunk.Delta) > maxBytes {
+			if experiment == nil && answer.Len()+len(chunk.Delta) > maxBytes {
 				return portalChatReply{}, errors.New("Portal Chat response is too large")
 			}
 			answer.WriteString(chunk.Delta)
 		case "error", "abort":
+			if experiment != nil {
+				return partial(chunk.Type)
+			}
 			return portalChatReply{}, errors.New("Portal Chat reported an error")
 		case "finish":
-			if chunk.FinishReason != "stop" {
+			if experiment == nil && chunk.FinishReason != "stop" {
 				return portalChatReply{}, errors.New("Portal Chat did not complete the answer")
 			}
 			finished = true
 		}
 	}
-	return portalChatReply{}, errors.New("incomplete Portal Chat stream")
+	return partial("incomplete")
 }
