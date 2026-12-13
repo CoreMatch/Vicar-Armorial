@@ -55,6 +55,8 @@ type portalRoute struct {
 	ChangeName      bool              `json:"changeName,omitempty"`
 	RouteDebug      string            `json:"routeDebug,omitempty"`
 	Experiment      *portalExperiment `json:"experiment,omitempty"`
+	Process         *portalExperiment `json:"process,omitempty"`
+	ShowRounds      bool              `json:"showRoundsInGroup,omitempty"`
 }
 
 type portalTopics struct {

@@ -267,6 +267,7 @@ func (p *portalChat) deliverJob(job *portalJob, route *portalRoute, question str
 				case err == nil:
 					job.answer, job.generated = answer.text, answer.text != ""
 					route.RouteDebug, route.Experiment = answer.debug, answer.experiment
+					route.Process, route.ShowRounds = answer.process, answer.showRoundsInGroup
 				case p.ctx.Err() != nil:
 					return p.ctx.Err()
 				default:
@@ -279,6 +280,16 @@ func (p *portalChat) deliverJob(job *portalJob, route *portalRoute, question str
 		}
 	}
 	if route.Experiment == nil {
+		// The Portal decides whether the process may be shown in a group. A
+		// missing flag sends the answer only.
+		if route.Process != nil && route.ShowRounds {
+			locale := p.groups[job.destination].Locale
+			for _, section := range route.Process.sections("", locale) {
+				if err := sendSection(section); err != nil {
+					return err
+				}
+			}
+		}
 		if sequence == 1 {
 			if err := markSending(); err != nil {
 				return err
@@ -555,9 +566,11 @@ func portalTokenEstimate(text string) int {
 }
 
 type portalChatReply struct {
-	text       string
-	debug      string
-	experiment *portalExperiment
+	text              string
+	debug             string
+	experiment        *portalExperiment
+	process           *portalExperiment
+	showRoundsInGroup bool
 }
 
 type portalProgress struct {
@@ -630,6 +643,8 @@ func portalStreamText(body io.Reader, maxBytes int, onEscalation func(string) er
 		return portalChatReply{text: answer.String(), experiment: experiment}, nil
 	}
 	var debug, legacyPrefix string
+	var process *portalExperiment
+	showRoundsInGroup := false
 	finished := false
 	for scanner.Scan() {
 		scanned += len(scanner.Bytes()) + 1
@@ -653,7 +668,7 @@ func portalStreamText(body io.Reader, maxBytes int, onEscalation func(string) er
 						debug = legacyPrefix
 					}
 				}
-				return portalChatReply{text: text, debug: debug}, nil
+				return portalChatReply{text: text, debug: debug, process: process, showRoundsInGroup: showRoundsInGroup}, nil
 			}
 			break
 		}
@@ -664,8 +679,9 @@ func portalStreamText(body io.Reader, maxBytes int, onEscalation func(string) er
 			FinishReason     string          `json:"finishReason"`
 			ProviderMetadata struct {
 				Portal struct {
-					RouteDebug       string `json:"routeDebug"`
-					RouteDebugPrefix string `json:"routeDebugPrefix"`
+					RouteDebug             string `json:"routeDebug"`
+					RouteDebugPrefix       string `json:"routeDebugPrefix"`
+					ShowPyBotRoundsInGroup bool   `json:"showPyBotRoundsInGroup"`
 				} `json:"portal"`
 			} `json:"providerMetadata"`
 		}
@@ -682,6 +698,14 @@ func portalStreamText(body io.Reader, maxBytes int, onEscalation func(string) er
 				if err := experiment.append(chunk.Type, chunk.Data, delivery.emit, delivery.locale); err != nil {
 					return partial("invalid-event")
 				}
+				continue
+			}
+			// Hybrid rounds stay buffered until the answer is known to stand.
+			if process == nil {
+				process = &portalExperiment{}
+			}
+			if err := process.append(chunk.Type, chunk.Data, nil, delivery.locale); err != nil {
+				return portalChatReply{}, errors.New("invalid Portal Chat process event")
 			}
 		case "data-pybot-escalation":
 			if experiment != nil {
@@ -702,6 +726,7 @@ func portalStreamText(body io.Reader, maxBytes int, onEscalation func(string) er
 			if metadata.RouteDebug != "" || metadata.RouteDebugPrefix != "" {
 				debug, legacyPrefix = metadata.RouteDebug, metadata.RouteDebugPrefix
 			}
+			showRoundsInGroup = metadata.ShowPyBotRoundsInGroup
 		case "text-delta":
 			if experiment == nil && answer.Len()+len(chunk.Delta) > maxBytes {
 				return portalChatReply{}, errors.New("Portal Chat response is too large")
