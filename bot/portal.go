@@ -68,6 +68,19 @@ func withPortalChat(register bridge.FeatureRegistrar, routes map[string]string, 
 			portal.topics.redis = redis.NewClient(settings.redis)
 			portal.topics.key = "vicar:portal:v1:" + bridgeapi.Fingerprint(deps.Adapter.Name()+"\x00"+deps.Adapter.Instance())
 		}
+		if adapter, ok := deps.Adapter.(portalPageAdapter); ok {
+			if _, err := deps.DB.Exec(portalPagesSchema); err != nil {
+				cancel()
+				if portal.topics.redis != nil {
+					_ = portal.topics.redis.Close()
+				}
+				feature.Close()
+				return nil, err
+			}
+			adapter.SetPortalPageHandler(func(ctx context.Context, group, event, token string) (int, func(context.Context)) {
+				return portal.preparePortalPage(adapter, ctx, group, event, token)
+			})
+		}
 		portal.wg.Go(portal.dispatch)
 		if portal.summaryToken != "" {
 			portal.wg.Go(portal.dispatchSummaries)
@@ -149,6 +162,8 @@ func (p *portalChat) deliverJob(job *portalJob, route *portalRoute, question str
 	sequence := 1
 	var reference string
 	var deliveryStarted time.Time
+	pages, paginates := p.adapter.(portalPageAdapter)
+	var pending []string
 	markSending := func() error {
 		_, err := p.db.ExecContext(p.ctx, "UPDATE portal_queue_state SET delivery='sending' WHERE id=?", job.id)
 		return err
@@ -226,6 +241,22 @@ func (p *portalChat) deliverJob(job *portalJob, route *portalRoute, question str
 					return nil
 				}
 				progress := func(section string) error {
+					if paginates {
+						if sequence > 2 || len(pending) > 0 || len(section) > portalPageBytes {
+							pending = append(pending, section)
+							return nil
+						}
+						if sequence == 1 {
+							deliveryErr = markSending()
+							if deliveryErr != nil {
+								return deliveryErr
+							}
+							deliveryStarted = time.Now()
+						}
+						reference, deliveryErr = sendPortalPagePart(p.ctx, pages, job.event.Group, job.event.ID, false, sequence, section, "", locale)
+						sequence++
+						return deliveryErr
+					}
 					deliveryErr = sendSection(section)
 					return deliveryErr
 				}
@@ -260,9 +291,26 @@ func (p *portalChat) deliverJob(job *portalJob, route *portalRoute, question str
 		reference = ref
 	} else {
 		locale := p.groups[job.destination].Locale
-		for _, section := range route.Experiment.sections(job.answer, locale) {
-			if err := sendSection(section); err != nil {
+		sections := append(pending, route.Experiment.sections(job.answer, locale)...)
+		if paginates && len(sections) > 0 {
+			if sequence == 1 {
+				if err := markSending(); err != nil {
+					return err
+				}
+				deliveryStarted = time.Now()
+			}
+			ref, err := p.openPortalPages(p.ctx, pages, job.event, sequence, strings.Join(sections, "\n\n"), locale)
+			if err != nil {
 				return err
+			}
+			if ref != "" {
+				reference = ref
+			}
+		} else {
+			for _, section := range sections {
+				if err := sendSection(section); err != nil {
+					return err
+				}
 			}
 		}
 		if !deliveryStarted.IsZero() && len(route.Experiment.Diagnostics) > 0 {
@@ -373,6 +421,14 @@ func (p *portalChat) Cleanup(now time.Time) error {
 	p.topics.prune(now)
 	if err := p.expireQueue(now); err != nil {
 		return err
+	}
+	if _, ok := p.adapter.(portalPageAdapter); ok {
+		if _, err := p.db.ExecContext(p.ctx, "DELETE FROM portal_reply_pages WHERE expires<=? AND lease_until<=?", now.UnixMilli(), now.UnixMilli()); err != nil {
+			return err
+		}
+		if _, err := p.db.ExecContext(p.ctx, "DELETE FROM portal_reply_clicks WHERE expires<=?", now.UnixMilli()); err != nil {
+			return err
+		}
 	}
 	return p.Feature.Cleanup(now)
 }
