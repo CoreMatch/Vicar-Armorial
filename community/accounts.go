@@ -483,3 +483,30 @@ func (c *community) remove(sender string, uid int64) (bool, error) {
 	}
 	return n != 0, tx.Commit()
 }
+
+// PortalCharacterName resolves a bound Minecraft name without returning its ID.
+func (c *community) PortalCharacterName(ctx context.Context, sender string) string {
+	if c.accounts == nil || c.skins == nil {
+		return ""
+	}
+	account, err := c.getBinding(c.db, sender)
+	if err != nil || account.uid == 0 {
+		return ""
+	}
+	id, err := c.accounts.currentProfile(ctx, account)
+	if err != nil || !profilePattern.MatchString(id) {
+		return ""
+	}
+	response, err := c.skins.get(ctx, "/sessionserver/session/minecraft/profile/"+id)
+	if err != nil {
+		return ""
+	}
+	defer response.Body.Close()
+	var profile struct {
+		Name string `json:"name"`
+	}
+	if response.StatusCode != http.StatusOK || bridgeapi.Decode(response.Body, 32_768, &profile) != nil {
+		return ""
+	}
+	return profile.Name
+}

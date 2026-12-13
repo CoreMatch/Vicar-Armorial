@@ -16,28 +16,40 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/CoreMatch/Vicar-Armorial/community"
 	"github.com/CoreMatch/Vicar/bridge"
 	"github.com/CoreMatch/Vicar/bridgeapi"
+	"github.com/redis/go-redis/v9"
 )
 
 type portalChat struct {
 	bridge.Feature
-	db      *sql.DB
-	adapter bridge.Adapter
-	groups  map[string]bridge.Group
-	routes  map[string]string
-	client  *http.Client
-	ctx     context.Context
-	cancel  context.CancelFunc
-	slots   chan struct{}
-	wake    chan struct{}
-	wg      sync.WaitGroup
-	topics  portalTopics
+	db           *sql.DB
+	adapter      bridge.Adapter
+	groups       map[string]bridge.Group
+	routes       map[string]string
+	client       *http.Client
+	ctx          context.Context
+	cancel       context.CancelFunc
+	slots        chan struct{}
+	wake         chan struct{}
+	wg           sync.WaitGroup
+	topics       portalTopics
+	admission    sync.Mutex
+	summaryToken string
+	summaryWake  chan struct{}
+	shadow       chan portalShadowQuestion
 }
 
-func withPortalChat(register bridge.FeatureRegistrar, routes map[string]string) bridge.FeatureRegistrar {
+type portalSettings struct {
+	redis        *redis.Options
+	summaryToken string
+	shadow       bool
+}
+
+func withPortalChat(register bridge.FeatureRegistrar, routes map[string]string, settings portalSettings) bridge.FeatureRegistrar {
 	return func(deps bridge.Dependencies) (bridge.Feature, error) {
 		if _, err := deps.DB.Exec(portalQueueSchema); err != nil {
 			return nil, err
@@ -50,9 +62,20 @@ func withPortalChat(register bridge.FeatureRegistrar, routes map[string]string) 
 		portal := &portalChat{
 			Feature: feature, db: deps.DB, adapter: deps.Adapter, groups: deps.Groups, routes: routes,
 			client: bridgeapi.Client(125 * time.Second), ctx: ctx, cancel: cancel, slots: make(chan struct{}, 4),
-			wake: make(chan struct{}, 1),
+			wake: make(chan struct{}, 1), summaryToken: settings.summaryToken, summaryWake: make(chan struct{}, 1),
+		}
+		if settings.redis != nil {
+			portal.topics.redis = redis.NewClient(settings.redis)
+			portal.topics.key = "vicar:portal:v1:" + bridgeapi.Fingerprint(deps.Adapter.Name()+"\x00"+deps.Adapter.Instance())
 		}
 		portal.wg.Go(portal.dispatch)
+		if portal.summaryToken != "" {
+			portal.wg.Go(portal.dispatchSummaries)
+		}
+		if settings.shadow {
+			portal.shadow = make(chan portalShadowQuestion, 32)
+			portal.wg.Go(portal.dispatchTopicShadow)
+		}
 		portal.notifyQueue()
 		return portal, nil
 	}
@@ -60,7 +83,8 @@ func withPortalChat(register bridge.FeatureRegistrar, routes map[string]string) 
 
 func (p *portalChat) AdmitMention(event bridge.Event, destination, text string) {
 	text = bridge.PlainText(text)
-	if p.routes[destination] == "" || text == "" || (event.Quoted && community.IsCommand(text, true)) {
+	if p.routes[destination] == "" || text == "" || strings.Contains(text, "\n") ||
+		(event.Quoted && community.IsCommand(text, true)) {
 		return
 	}
 	if err := p.enqueue(event, destination, text); err != nil {
@@ -69,7 +93,7 @@ func (p *portalChat) AdmitMention(event bridge.Event, destination, text string) 
 			p.reply(event, portalHint{
 				zh: "暂时无法将问题加入队列，请稍后重新发送。",
 				en: "The queue is temporarily unavailable. Please resend your question shortly.",
-			}.text(p.groups[destination].Locale))
+			}.text(p.groups[destination].Locale), 1)
 		}
 		return
 	}
@@ -77,56 +101,192 @@ func (p *portalChat) AdmitMention(event bridge.Event, destination, text string) 
 }
 
 func (p *portalChat) process(job portalJob) error {
-	if err := p.answerJob(job); err != nil {
-		return err
+	if job.delivery == "sending" {
+		// A previous process started delivery without persisting the outcome.
+		return p.finishJob(job.id)
+	}
+	var route portalRoute
+	if job.route != "" {
+		if err := json.Unmarshal([]byte(job.route), &route); err != nil {
+			return err
+		}
+	}
+	question, mode := portalQuestion(job.text)
+	if job.route == "" && question != "" {
+		if job.event.Quoted || mode != ordinaryQuestion {
+			route.Hint = "missing-context"
+		} else {
+			// Legacy pending requests with no established route can open the main topic.
+			route.Topic = portalMainTopic
+		}
+	}
+	if job.answer == "" && !route.ChangeName && route.Hint == "" {
+		fallback := route.Speaker
+		if fallback == "" && route.AccountLookup != "" && !p.hasPreferredName(job.event.Group, job.event.Sender) {
+			fallback = p.characterName(route.AccountLookup)
+		}
+		speaker, err := p.speaker(p.ctx, job.event.Group, job.event.Sender, fallback)
+		if err != nil {
+			return err
+		}
+		route.Speaker = speaker
+		route.AccountLookup = ""
+	}
+	if job.delivery != "delivered" {
+		if err := p.deliverJob(&job, &route, question); err != nil {
+			return err
+		}
+	}
+	if job.delivery == "delivered" && job.generated {
+		if err := p.remember(job, route, question); err != nil {
+			return err
+		}
 	}
 	return p.finishJob(job.id)
 }
 
-func (p *portalChat) answerJob(job portalJob) error {
-	answer := job.answer
-	turn := portalTurn{id: job.id}
-	generated := false
-	if answer == "" {
+func (p *portalChat) deliverJob(job *portalJob, route *portalRoute, question string) error {
+	sequence := 1
+	markSending := func() error {
+		_, err := p.db.ExecContext(p.ctx, "UPDATE portal_queue_state SET delivery='sending' WHERE id=?", job.id)
+		return err
+	}
+	if job.answer == "" {
 		endpoint, locale := p.routes[job.destination], p.groups[job.destination].Locale
-		question, followup := portalQuestion(job.text)
-		turn.question = question
-		var topic *portalTopic
-		var hint *portalHint
-		switch {
-		case endpoint == "":
-			hint = &portalUnavailable
-		case question == "":
-			hint = &portalMissingQuestion
-		default:
-			topic, hint = p.topics.begin(job.event, job.id, followup, time.Now())
-		}
-		if hint != nil {
-			answer = hint.text(locale)
-		} else {
-			var history []portalTurn
-			if topic != nil {
-				history = topic.turns
-				defer func() { p.topics.finish(topic, job.id, turn, time.Now()) }()
+		job.answer = portalUnavailable.text(locale)
+		if hint, ok := portalRouteHints[route.Hint]; ok {
+			job.answer = hint.text(locale)
+		} else if route.ChangeName {
+			if _, err := p.speaker(p.ctx, job.event.Group, job.event.Sender, ""); err != nil {
+				return err
 			}
-			var err error
-			answer, err = p.ask(endpoint, job.id, question, locale, history)
-			if p.ctx.Err() != nil {
-				return p.ctx.Err()
+			if err := p.setSpeaker(job.event.Group, job.event.Sender, route.Speaker); err != nil {
+				return err
 			}
+			hint := portalNameSet
+			if route.Speaker == "" {
+				hint = portalNameCleared
+			}
+			job.answer = hint.text(locale)
+		} else if endpoint != "" && route.Topic != "" {
+			topics, err := p.topics.load(p.ctx, job.event.Group, time.Now())
 			if err != nil {
-				slog.Warn("Portal Chat request failed", "error", err)
-				answer = portalUnavailable.text(locale)
+				return err
+			}
+			topic, ok := portalContext(topics, *route)
+			summaries, err := p.contextSummaries(p.ctx, job.event.Group, *route, topic)
+			if err != nil {
+				return err
+			}
+			if !ok || !summaries.valid {
+				job.answer = portalMissingContext.text(locale)
 			} else {
-				generated = true
+				var deliveryErr error
+				onEscalation := func(reasoning string) error {
+					// Record delivery before sending anything visible, so a restart cannot replay the notices.
+					deliveryErr = markSending()
+					if deliveryErr != nil {
+						return deliveryErr
+					}
+					if reasoning := bridge.PlainText(limitPortalReply(cleanPortalReply(reasoning))); reasoning != "" {
+						p.reply(job.event, reasoning, sequence)
+						sequence++
+					}
+					p.reply(job.event, "escalate_model called", sequence)
+					sequence++
+					return nil
+				}
+				answer, err := p.ask(endpoint, job.id, question, locale, route.Speaker, job.event.Sender, topic.Turns, summaries, onEscalation)
+				switch {
+				case deliveryErr != nil:
+					return deliveryErr
+				case err == nil:
+					job.answer, job.generated = answer.text, true
+					route.RouteDebug = answer.debug
+				case p.ctx.Err() != nil:
+					return p.ctx.Err()
+				default:
+					slog.Warn("Portal Chat request failed", "error", err)
+				}
 			}
 		}
-		if _, err := p.db.ExecContext(p.ctx, "UPDATE portal_queue SET answer=? WHERE id=?", answer, job.id); err != nil {
+		if err := p.prepareReply(*job, *route); err != nil {
 			return err
 		}
 	}
-	if result, reference := p.reply(job.event, answer); result.Status == "delivered" && generated {
-		turn.answer, turn.reference = answer, reference
+	if sequence == 1 {
+		if err := markSending(); err != nil {
+			return err
+		}
+	}
+	result, reference := p.reply(job.event, portalReplyText(job.answer, route.RouteDebug), sequence)
+	if result.Status != "delivered" {
+		return nil
+	}
+	job.delivery, job.replyRef, job.delivered = "delivered", reference, time.Now().UnixNano()
+	// Record provider acceptance even when a graceful shutdown begins mid-send.
+	receiptCtx, cancel := context.WithTimeout(context.WithoutCancel(p.ctx), 2*time.Second)
+	defer cancel()
+	_, err := p.db.ExecContext(receiptCtx, "UPDATE portal_queue_state SET delivery=?, reference=?, delivered=? WHERE id=?",
+		job.delivery, job.replyRef, job.delivered, job.id)
+	return err
+}
+
+func (p *portalChat) prepareReply(job portalJob, route portalRoute) error {
+	encoded, err := json.Marshal(route)
+	if err != nil {
+		return err
+	}
+	tx, err := p.db.BeginTx(p.ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(p.ctx, "UPDATE portal_queue SET answer=? WHERE id=?", job.answer, job.id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(p.ctx, "UPDATE portal_queue_state SET generated=?, route=? WHERE id=?", job.generated, encoded, job.id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (p *portalChat) remember(job portalJob, route portalRoute, question string) error {
+	if route.Topic == "" || question == "" {
+		return nil
+	}
+	now, delivered := time.Now(), time.Unix(0, job.delivered)
+	if !delivered.Add(portalTopicLifetime).After(now) {
+		return nil
+	}
+	p.admission.Lock()
+	defer p.admission.Unlock()
+	topics, err := p.topics.load(p.ctx, job.event.Group, now)
+	if err != nil {
+		return err
+	}
+	topic, ok := portalContext(topics, route)
+	if !ok {
+		// A new generation of the same main topic must not receive an old reply.
+		return nil
+	}
+	if route.ForkTopic != "" && topic.LastReply.IsZero() {
+		if err := p.inheritTopicSummary(job.event.Group, route, topic); err != nil {
+			return err
+		}
+	}
+	if !topic.add(portalTurn{
+		ID: job.id, Speaker: route.Speaker, Question: question, Answer: job.answer, Reference: job.replyRef,
+		QuoteHash: bridgeapi.Fingerprint(portalReplyText(job.answer, route.RouteDebug)), Sender: job.event.Sender,
+	}, job.event.Sender, delivered) {
+		return nil
+	}
+	if err := p.topics.save(p.ctx, job.event.Group, topic); err != nil {
+		return err
+	}
+	select {
+	case p.summaryWake <- struct{}{}:
+	default:
 	}
 	return nil
 }
@@ -143,10 +303,14 @@ func (h portalHint) text(locale string) string {
 	return h.zh
 }
 
-func (p *portalChat) reply(event bridge.Event, answer string) (bridge.Delivery, string) {
+func (p *portalChat) reply(event bridge.Event, answer string, sequence int) (bridge.Delivery, string) {
 	var result bridge.Delivery
 	var reference string
 	if adapter, ok := p.adapter.(interface {
+		SendSequencedReply(context.Context, bridge.Event, string, int) (bridge.Delivery, string)
+	}); ok {
+		result, reference = adapter.SendSequencedReply(p.ctx, event, answer, sequence)
+	} else if adapter, ok := p.adapter.(interface {
 		SendReferencedReply(context.Context, bridge.Event, string) (bridge.Delivery, string)
 	}); ok {
 		result, reference = adapter.SendReferencedReply(p.ctx, event, answer)
@@ -160,13 +324,8 @@ func (p *portalChat) reply(event bridge.Event, answer string) (bridge.Delivery, 
 }
 
 func (p *portalChat) Cleanup(now time.Time) error {
-	p.topics.mu.Lock()
 	p.topics.prune(now)
-	p.topics.mu.Unlock()
-	if _, err := p.db.Exec("DELETE FROM portal_mention WHERE admitted<=?", now.Add(-24*time.Hour).UnixMilli()); err != nil {
-		return err
-	}
-	if _, err := p.db.Exec("DELETE FROM portal_queue WHERE finished<=?", now.Add(-24*time.Hour).UnixMilli()); err != nil {
+	if err := p.expireQueue(now); err != nil {
 		return err
 	}
 	return p.Feature.Cleanup(now)
@@ -175,6 +334,9 @@ func (p *portalChat) Cleanup(now time.Time) error {
 func (p *portalChat) Close() {
 	p.cancel()
 	p.wg.Wait()
+	if p.topics.redis != nil {
+		_ = p.topics.redis.Close()
+	}
 	p.Feature.Close()
 }
 
@@ -192,7 +354,7 @@ func portalReasoningEffort(question string) string {
 	return "low"
 }
 
-func (p *portalChat) ask(endpoint, id, question, locale string, history []portalTurn) (string, error) {
+func (p *portalChat) ask(endpoint, id, question, locale, speaker, sender string, history []portalTurn, summaries portalContextSummaries, onEscalation func(string) error) (portalChatReply, error) {
 	type part struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
@@ -205,40 +367,133 @@ func (p *portalChat) ask(endpoint, id, question, locale string, history []portal
 	textMessage := func(id, role, text string) message {
 		return message{ID: id, Role: role, Parts: []part{{Type: "text", Text: text}}}
 	}
-	messages := make([]message, 0, 2*len(history)+1)
+	memory := summaries.text()
+	history = budgetPortalHistory(history, question+memory)
+	messages := make([]message, 0, 2*len(history)+2)
+	if memory != "" {
+		messages = append(messages, textMessage(id+":memory", "assistant", memory))
+	}
+	if speaker != "" && len(messages)+2*len(history) < 19 {
+		name, _ := json.Marshal(speaker)
+		messages = append(messages, textMessage(id+":speaker", "assistant", "Current speaker label: "+string(name)))
+	}
 	for _, turn := range history {
-		messages = append(messages, textMessage(turn.id, "user", turn.question),
-			textMessage(turn.id+":reply", "assistant", turn.answer))
+		text := turn.Question
+		if turn.Speaker != "" && (sender == "" || turn.Sender != sender) {
+			text = fmt.Sprintf("[%s] %s", turn.Speaker, text)
+		}
+		messages = append(messages, textMessage(turn.ID, "user", text),
+			textMessage(turn.ID+":reply", "assistant", turn.Answer))
 	}
 	messages = append(messages, textMessage(id, "user", question))
 	body, err := json.Marshal(struct {
-		Messages        []message `json:"messages"`
-		ReasoningEffort string    `json:"reasoningEffort"`
-	}{Messages: messages, ReasoningEffort: portalReasoningEffort(question)})
+		Messages              []message `json:"messages"`
+		ReasoningEffort       string    `json:"reasoningEffort"`
+		StreamPyBotEscalation bool      `json:"streamPyBotEscalation"`
+	}{Messages: messages, ReasoningEffort: portalReasoningEffort(question), StreamPyBotEscalation: true})
 	if err != nil {
-		return "", err
+		return portalChatReply{}, err
 	}
 	req, err := http.NewRequestWithContext(p.ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return "", errors.New("could not create Portal Chat request")
+		return portalChatReply{}, errors.New("could not create Portal Chat request")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Accept-Language", locale)
 	res, err := p.client.Do(req)
 	if err != nil {
-		return "", errors.New("Portal Chat connection failed")
+		return portalChatReply{}, errors.New("Portal Chat connection failed")
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
-		return "", fmt.Errorf("unexpected Portal Chat response (HTTP %d)", res.StatusCode)
+		return portalChatReply{}, fmt.Errorf("unexpected Portal Chat response (HTTP %d)", res.StatusCode)
 	}
-	return portalAnswer(res.Body)
+	return portalAnswer(res.Body, onEscalation)
 }
 
-func portalAnswer(body io.Reader) (string, error) {
+// Keep room for the current question and obey Portal Chat's 20-message window.
+func budgetPortalHistory(history []portalTurn, question string) []portalTurn {
+	remaining := 3000 - portalTokenEstimate(question)
+	first := len(history)
+	for first > 0 && len(history)-first < 9 {
+		turn := history[first-1]
+		remaining -= portalTokenEstimate(turn.Speaker) + portalTokenEstimate(turn.Question) + portalTokenEstimate(turn.Answer) + 12
+		if remaining < 0 {
+			break
+		}
+		first--
+	}
+	return history[first:]
+}
+
+func portalTokenEstimate(text string) int {
+	var ascii, nonASCII int
+	for _, r := range text {
+		if r < utf8.RuneSelf {
+			ascii++
+		} else {
+			nonASCII++
+		}
+	}
+	return (ascii+2)/3 + nonASCII*2
+}
+
+type portalChatReply struct {
+	text  string
+	debug string
+}
+
+func portalAnswer(body io.Reader, onEscalation func(string) error) (portalChatReply, error) {
+	reply, err := portalStreamText(body, 16<<10, onEscalation)
+	if err != nil {
+		return portalChatReply{}, err
+	}
+	reply.text = bridge.PlainText(limitPortalReply(cleanPortalReply(reply.text)))
+	if reply.text == "" {
+		return portalChatReply{}, errors.New("empty Portal Chat answer")
+	}
+	reply.debug = bridge.PlainText(cleanPortalReply(reply.debug))
+	if utf8.RuneCountInString(reply.debug) > 250 {
+		reply.debug = ""
+	}
+	return reply, nil
+}
+
+func cleanPortalReply(text string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '<':
+			return '＜'
+		case r == '\n':
+			return r
+		case unicode.IsControl(r):
+			return ' '
+		default:
+			return r
+		}
+	}, strings.TrimSpace(text))
+}
+
+func limitPortalReply(text string) string {
+	if runes := []rune(text); len(runes) > 500 {
+		return string(runes[:499]) + "…"
+	}
+	return text
+}
+
+func portalReplyText(answer, debug string) string {
+	if debug == "" {
+		return answer
+	}
+	return limitPortalReply(debug + "\n\n" + answer)
+}
+
+func portalStreamText(body io.Reader, maxBytes int, onEscalation func(string) error) (portalChatReply, error) {
 	scanner := bufio.NewScanner(io.LimitReader(body, 1<<20))
 	var answer strings.Builder
+	var debug, legacyPrefix string
+	finished := false
 	for scanner.Scan() {
 		line, ok := strings.CutPrefix(scanner.Text(), "data:")
 		if !ok {
@@ -246,37 +501,63 @@ func portalAnswer(body io.Reader) (string, error) {
 		}
 		line = strings.TrimSpace(line)
 		if line == "[DONE]" {
-			text := strings.Map(func(r rune) rune {
-				switch {
-				case r == '<':
-					return '＜'
-				case r == '\n':
-					return r
-				case unicode.IsControl(r):
-					return ' '
-				default:
-					return r
+			if finished && answer.Len() > 0 {
+				text := answer.String()
+				if remainder, ok := strings.CutPrefix(text, legacyPrefix); ok && legacyPrefix != "" {
+					text = remainder
+					if debug == "" {
+						debug = legacyPrefix
+					}
 				}
-			}, strings.TrimSpace(answer.String()))
-			if runes := []rune(text); len(runes) > 500 {
-				text = string(runes[:499]) + "…"
-			}
-			if text = bridge.PlainText(text); text != "" {
-				return text, nil
+				return portalChatReply{text: text, debug: debug}, nil
 			}
 			break
 		}
 		var chunk struct {
-			Type         string `json:"type"`
-			Delta        string `json:"delta"`
-			FinishReason string `json:"finishReason"`
+			Type             string          `json:"type"`
+			Data             json.RawMessage `json:"data"`
+			Delta            string          `json:"delta"`
+			FinishReason     string          `json:"finishReason"`
+			ProviderMetadata struct {
+				Portal struct {
+					RouteDebug       string `json:"routeDebug"`
+					RouteDebugPrefix string `json:"routeDebugPrefix"`
+				} `json:"portal"`
+			} `json:"providerMetadata"`
 		}
-		if json.Unmarshal([]byte(line), &chunk) != nil || chunk.Type == "error" || chunk.Type == "abort" || chunk.FinishReason == "error" {
-			return "", errors.New("Portal Chat generation failed")
+		if err := json.Unmarshal([]byte(line), &chunk); err != nil || finished {
+			break
 		}
-		if chunk.Type == "text-delta" {
+		switch chunk.Type {
+		case "data-pybot-escalation":
+			if onEscalation != nil {
+				var reasoning string
+				if err := json.Unmarshal(chunk.Data, &reasoning); err != nil {
+					return portalChatReply{}, err
+				}
+				if err := onEscalation(reasoning); err != nil {
+					return portalChatReply{}, err
+				}
+				onEscalation = nil
+			}
+		case "text-start":
+			metadata := chunk.ProviderMetadata.Portal
+			if metadata.RouteDebug != "" || metadata.RouteDebugPrefix != "" {
+				debug, legacyPrefix = metadata.RouteDebug, metadata.RouteDebugPrefix
+			}
+		case "text-delta":
+			if answer.Len()+len(chunk.Delta) > maxBytes {
+				return portalChatReply{}, errors.New("Portal Chat response is too large")
+			}
 			answer.WriteString(chunk.Delta)
+		case "error", "abort":
+			return portalChatReply{}, errors.New("Portal Chat reported an error")
+		case "finish":
+			if chunk.FinishReason != "stop" {
+				return portalChatReply{}, errors.New("Portal Chat did not complete the answer")
+			}
+			finished = true
 		}
 	}
-	return "", errors.New("Portal Chat did not return a complete answer")
+	return portalChatReply{}, errors.New("incomplete Portal Chat stream")
 }

@@ -5,17 +5,22 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/CoreMatch/Vicar-Armorial/community"
 	"github.com/CoreMatch/Vicar/bridge"
 	"github.com/CoreMatch/Vicar/bridgeapi"
+	"github.com/redis/go-redis/v9"
 )
 
 type Config struct {
 	community.Config
 	PortalChat struct {
-		URL          string   `json:"url"`
-		Destinations []string `json:"destinations"`
+		URL                string   `json:"url"`
+		Destinations       []string `json:"destinations"`
+		RedisURLEnv        string   `json:"redisURLEnv"`
+		SummaryTokenEnv    string   `json:"summaryTokenEnv"`
+		ShadowTopicRouting bool     `json:"shadowTopicRouting"`
 	} `json:"portalChat"`
 }
 
@@ -29,6 +34,30 @@ func Serve(ctx context.Context, config bridge.Config, extensions Config, adapter
 		if err != nil {
 			return errors.New("invalid Portal Chat URL")
 		}
+		redisEnv := extensions.PortalChat.RedisURLEnv
+		if redisEnv == "" && extensions.Accounts != nil {
+			redisEnv = extensions.Accounts.RedisURLEnv
+		}
+		value, err := bridgeapi.Env(redisEnv)
+		if err != nil {
+			return errors.New("Portal Chat requires a Redis URL environment variable")
+		}
+		options, err := redis.ParseURL(value)
+		if err != nil {
+			return errors.New("invalid Portal Chat Redis URL")
+		}
+		options.DialTimeout = 2 * time.Second
+		options.ReadTimeout = time.Second
+		options.WriteTimeout = time.Second
+		options.MaxRetries = -1
+		options.ContextTimeoutEnabled = true
+		settings := portalSettings{redis: options, shadow: extensions.PortalChat.ShadowTopicRouting}
+		if tokenEnv := extensions.PortalChat.SummaryTokenEnv; tokenEnv != "" {
+			settings.summaryToken, err = bridgeapi.Token(tokenEnv)
+			if err != nil {
+				return err
+			}
+		}
 		portalRoutes := make(map[string]string)
 		for _, destination := range extensions.PortalChat.Destinations {
 			if _, ok := config.Groups[destination]; !ok {
@@ -36,7 +65,7 @@ func Serve(ctx context.Context, config bridge.Config, extensions Config, adapter
 			}
 			portalRoutes[destination] = endpoint
 		}
-		register = withPortalChat(register, portalRoutes)
+		register = withPortalChat(register, portalRoutes, settings)
 	}
 	return bridge.Serve(ctx, config, adapter, register)
 }
