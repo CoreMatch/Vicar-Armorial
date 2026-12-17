@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Alert, Box, Button, Dialog, DialogActions, DialogTitle, Paper, Stack, TextField, Typography } from '@mui/material';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useMatch } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getAuthToken } from '../../../../../utils/cookie';
 import { request } from '../../../../../utils/api';
@@ -157,6 +157,7 @@ function UnlinkAccount() {
 }
 
 export default function Vicar() {
+  const standalone = useMatch('/vicar');
   const { t, key: platform } = usePlatform();
   const { hash } = useLocation();
   const link = /^#(?:(?:telegram|discord)\.)?(whisper\.)?([A-Za-z0-9_-]{32})$/.exec(hash);
@@ -164,7 +165,7 @@ export default function Vicar() {
 
   return (
     <Stack spacing={2.5} sx={{ maxWidth: 680, mx: 'auto' }}>
-      <Typography component="h1" variant="h4" sx={{ fontWeight: 700 }}>{t('title')}</Typography>
+      {standalone && <Typography component="h1" variant="h4" sx={{ fontWeight: 700 }}>{t('title')}</Typography>}
       {!link && (
         <Stack direction="row" spacing={1}>
           {Object.entries(platforms).map(([key, label]) => (
